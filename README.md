@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="examples/preview-overview.png" alt="BUSY Bar Companion overview screen" width="768">
+</p>
+
 # BUSY Bar Companion
 
 Local network, printer and electricity monitoring for [BUSY Bar](https://busy.app/bar).
@@ -6,6 +10,15 @@ A native JavaScript app and a lightweight Go server for Linux. No cloud account,
 database or third-party runtime dependencies.
 
 ## Screens
+
+**Overview** (default screen)
+
+Internet RTT with a four-minute mini chart, 12-minute packet loss, current
+power, local time and printer status on a single screen. The cloud icon changes
+from green to orange to red as internet latency increases. The mini chart shows
+the latest 24 ten-second buckets from the detailed latency chart, with a scale
+calculated only from those four minutes. Readings are compact; the detailed
+screens retain their original precision.
 
 | Network latency | Packet loss |
 | :---: | :---: |
@@ -16,8 +29,9 @@ database or third-party runtime dependencies.
 | Print progress, AMS status and drying | Current power, clock and 24-hour history |
 
 Switch screens with Start/Stop, OK or the encoder; Back exits. Printer state
-changes automatically bring up the printer screen. Electricity monitoring
-appears when configured.
+changes automatically bring up the printer screen. The detailed electricity
+screen appears when configured; its overview cell stays visible even when
+the integration is not configured.
 
 ## Quick start
 

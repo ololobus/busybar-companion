@@ -65,11 +65,22 @@ The meter number and accumulated energy registers are not returned.
 
 ## Display scales
 
+The 72×16-pixel overview has three columns (24, 23 and 19 pixels) with
+three-pixel gaps. Internet RTT sits above a mini chart, 12-minute packet loss
+sits above current power, and the device's local time sits above printer status.
+The mini chart shows the latest 24 ten-second latency buckets (four minutes),
+using the same color thresholds but an independent vertical scale based only
+on the visible buckets (minimum upper bound 50ms). The cloud icon is green at up to
+50ms, orange above 50ms and up to 100ms, and red above 100ms or on failure.
+RTT and power are rounded further when needed to fit the smaller cells.
+Printer status uses short labels (e.g. `IDLE`, `PRINT`, `DRY`, `ERROR`).
+The overview uses the same three API endpoints as the detailed screens.
+
 | Graph | Scale | Color |
 | --- | --- | --- |
 | Latency | Dynamic, minimum upper bound 50ms | Green ≤50ms, yellow ≤100ms, red above 100ms; failures are full-height red |
 | Packet loss | 0–100% | Green at zero, yellow below 20%, red from 20% |
 | Electricity | Dynamic, minimum upper bound 500W | Blue |
 
-All graphs use 72 one-pixel columns, with the newest data on the right.
+The detailed graphs use 72 one-pixel columns, with the newest data on the right.
 A black gap indicates missing data; measured zero is a one-pixel baseline.

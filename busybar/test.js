@@ -78,6 +78,11 @@ function launch(serverURL) {
         setPrinter: value => { printer = value; },
         setEnergy: value => { energy = value; },
         renderEnergy: (data, time = "18:44") => context.energyFrame(data, time),
+        renderOverview: (network, printer, energy, time = "18:44", loading = false, energyEnabled = false) =>
+            context.overviewFrame(network, printer, energy, time, loading, loading, energyEnabled),
+        formatOverviewLatency: value => context.overviewLatency(value, false),
+        formatOverviewPower: value => context.overviewPower(value),
+        textWidth: value => context.textWidth(value),
         formatClock: value => context.formatClock(value),
         setTime: value => { deviceTime = value; },
         formatPower: value => context.formatPower(value),
@@ -100,12 +105,12 @@ function pixels(elements) {
     const rows = element.data.split("\n");
     assert.equal(rows[0], "! XPM2");
     const dimensions = rows[1].split(" ").map(Number);
-    assert.deepEqual(dimensions, [72, 16, 6, 1]);
+    assert.deepEqual(dimensions, [72, 16, 7, 1]);
     const bitmap = rows.slice(2 + dimensions[2]);
     assert.equal(bitmap.length, 16);
     for (const row of bitmap) {
         assert.equal(row.length, 72);
-        assert.match(row, /^[.wbgyr]+$/);
+        assert.match(row, /^[.wbgyro]+$/);
     }
     return bitmap;
 }
@@ -114,9 +119,189 @@ function top(rows) {
     return rows.slice(0, 7).join("\n");
 }
 
+function overviewCell(rows, column, row) {
+    const [left, right] = [[0, 24], [27, 50], [53, 72]][column];
+    return rows.slice(row * 8, row * 8 + 8).map(line => line.slice(left, right)).join("\n");
+}
+
+test("overview is the first screen and independently updates its readings and mini chart", async () => {
+    const app = launch("http://192.168.1.10:8080/");
+    const network = {
+        router_ms: 5.2, internet_ms: 21.3,
+        internet_loss: {last_minute:{probes:60,lost:3}, window:{probes:720,lost:1}},
+        internet_history: {bucket_seconds:10,points:[{ms:30}]}
+    };
+    const printer = {state:"idle"};
+    const energy = {configured:true,state:"online",power_w:524};
+    app.setSample(network);
+    app.setPrinter(printer);
+    app.setEnergy(energy);
+    await app.ready;
+    const initial = pixels(app.frames.at(-1));
+    assert.deepEqual(initial, pixels(app.renderOverview(network, printer, energy)));
+    assert.match(overviewCell(initial, 0, 0), /g/); // internet
+    assert.match(overviewCell(initial, 1, 0), /y/); // loss
+    assert.match(overviewCell(initial, 2, 0), /w/); // clock
+    assert.doesNotMatch(overviewCell(initial, 2, 0), /[bgyr]/); // no clock icon
+    assert.match(overviewCell(initial, 0, 1), /g/); // latency history
+    assert.match(overviewCell(initial, 1, 1), /y/); // electricity
+    assert.match(overviewCell(initial, 2, 1), /g/); // printer
+
+    // Neither the short-term loss nor the router RTT is used by the dashboard.
+    const changedMinute = {...network, internet_loss:{...network.internet_loss,last_minute:{probes:60,lost:60}}};
+    assert.deepEqual(initial, pixels(app.renderOverview(changedMinute, printer, energy)));
+    assert.deepEqual(initial, pixels(app.renderOverview({...network,router_ms:999}, printer, energy)));
+    // Only the intended cell changes if one source changes.
+    const updates = [
+        [0,0,{...network,internet_ms:75},printer,energy,"18:44"],
+        [0,1,{...network,internet_history:{bucket_seconds:10,points:[{ms:90}]}},printer,energy,"18:44"],
+        [1,0,{...network,internet_loss:{window:{probes:720,lost:50}}},printer,energy,"18:44"],
+        [1,1,network,printer,{...energy,power_w:1200},"18:44"],
+        [2,0,network,printer,energy,"18:45"],
+        [2,1,network,{state:"drying"},energy,"18:44"]
+    ];
+    for (const [col,row,n,p,e,t] of updates) {
+        const updated = pixels(app.renderOverview(n,p,e,t));
+        for (let r = 0; r < 2; r++) for (let c = 0; c < 3; c++) {
+            const before = overviewCell(initial,c,r);
+            const after = overviewCell(updated,c,r);
+            if (r === row && c === col) assert.notEqual(after,before);
+            else assert.equal(after,before);
+        }
+    }
+
+    // Integration failures must not hide the rest of the overview.
+    app.setEnergy(new Error("meter unavailable"));
+    app.setPrinter(new Error("printer unavailable"));
+    app.setTime({timestamp:"2026-12-26T18:45:00+01:00"});
+    await app.poll();
+    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderOverview(network,null,null,"18:45",false,true)));
+    app.setSample(new Error("network unavailable"));
+    await app.poll();
+    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderOverview({},null,null,"18:45",false,true)));
+    app.stop();
+});
+
+test("overview has green, orange and red cloud thresholds and all cells fit at extreme values", async () => {
+    const app = launch("");
+    await app.ready;
+    const loss = {window:{probes:1000,lost:999}};
+    const states = ["idle","preparing","printing","paused","finished","failed","drying","offline","waiting","stale","unconfigured","unknown"];
+    const checkGutters = rows => {
+        assert.match(rows[7], /^\.+$/);
+        assert.match(rows[15].slice(24), /^\.+$/);
+        for (const row of rows) for (const x of [24,25,26,50,51,52]) assert.equal(row[x], ".");
+    };
+    for (const [ms, color] of [[0,"g"],[0.65,"g"],[50,"g"],[50.1,"o"],[100,"o"],[100.1,"r"],[99900,"r"],[null,"r"]]) {
+        const rows = pixels(app.renderOverview({internet_ms:ms,router_ms:ms,internet_loss:loss}, {state:"idle"}, {state:"online",power_w:-999},"23:59"));
+        assert.ok(rows[1].slice(0,5).includes(color));
+        assert.ok(app.textWidth(app.formatOverviewLatency(ms)) <= 18);
+        checkGutters(rows);
+    }
+    for (const state of states) {
+        for (const power of [-99999,-12345,-1234,-999,-100,-1,0,999,999.5,1234,10000,99999,100000,null]) {
+            assert.ok(app.textWidth(app.formatOverviewPower(power)) <= 19);
+            checkGutters(pixels(app.renderOverview(
+                {internet_ms:125.7,router_ms:99.9,internet_loss:loss}, {state}, {state:"online",power_w:power},"00:00")));
+        }
+    }
+    assert.equal(app.formatOverviewLatency(0.65), "<1ms");
+    assert.equal(app.formatOverviewLatency(21.3), "21ms");
+    assert.equal(app.formatOverviewLatency(125.7), "0.13s");
+    assert.equal(app.formatOverviewPower(1234), "1.2kW");
+    assert.equal(app.formatOverviewPower(-999), "-999W");
+});
+
+test("mini latency graph shows the most recent 24 unchanged ten-second buckets", async () => {
+    const app = launch("");
+    await app.ready;
+    const points = Array(72).fill(null);
+    points[0] = {ms: 500}; // older spike scales only the full chart
+    points[47] = {ms: 90}; // excluded from the mini chart
+    points[48] = {ms: 200};
+    points[50] = {ms: 50};
+    points[55] = {ms: 75};
+    points[70] = {ms: 20};
+    points[71] = {ms: 20, timeout: true};
+    const history = {bucket_seconds:10,points};
+    const network = {internet_ms:20,internet_history:history};
+    const full = pixels(app.render(network));
+    const mini = pixels(app.renderOverview(network,{state:"idle"},{state:"online",power_w:524}));
+    assertBar(full, 48, 4, "r");
+    assertBar(mini, 0, 8, "r");
+    assertBar(mini, 2, 2, "g");
+    assertBar(mini, 7, 3, "y");
+    assertBar(mini, 22, 1, "g");
+    assertBar(mini, 23, 8, "r");
+    // Exactly one pixel per bucket, newest on the right, no column from
+    // outside the most recent four minutes and no stretching.
+    for (let i = 0; i < 72; i++) {
+        const samples = Array(72).fill(null);
+        samples[i] = {ms:50};
+        const rows = pixels(app.renderOverview({internet_history:{bucket_seconds:10,points:samples}}));
+        const column = i - 48;
+        const expected = column < 0 ? ".".repeat(24) : ".".repeat(column) + "g" + ".".repeat(23 - column);
+        for (const row of rows.slice(8)) assert.equal(row.slice(0,24), expected);
+    }
+    const short = pixels(app.renderOverview({internet_history:{bucket_seconds:10,points:[{ms:50},{ms:50}]}}));
+    for (const row of short.slice(8)) assert.equal(row.slice(0,24), ".".repeat(22) + "gg");
+    const incompatible = pixels(app.renderOverview({internet_history:{bucket_seconds:5,points:[{ms:50}]}}));
+    for (const row of incompatible.slice(8)) assert.equal(row.slice(0,24), ".".repeat(24));
+});
+
+test("mini chart recovers its scale immediately when a spike exits the visible window", async () => {
+    const app = launch("");
+    await app.ready;
+    const points = Array.from({length:72}, () => ({ms:20}));
+    points[48] = {ms:5000};
+    const history = {bucket_seconds:10,points};
+    const render = () => pixels(app.renderOverview({internet_history:history}));
+    const withSpike = render();
+    assertBar(withSpike, 0, 8, "r");
+    assertBar(withSpike, 23, 1, "g");
+    // Advance one bucket. The spike is still in the twelve-minute history,
+    // but no longer visible on overview; the mini chart returns to 50 ms.
+    points.shift();
+    points.push({ms:20});
+    const recovered = render();
+    for (let i = 0; i < 24; i++) assertBar(recovered, i, 4, "g");
+    const detailed = pixels(app.render({internet_history:history}));
+    assertBar(detailed, 47, 8, "r");
+    assertBar(detailed, 71, 1, "g");
+});
+
+test("loss icons retain status colors, while overview percentages and detailed window labels are white", async () => {
+    const app = launch("");
+    await app.ready;
+    const region = (rows, left, right) => rows.slice(0,7).map(row => row.slice(left,right)).join("");
+    for (const [counts, color] of [
+        [{probes:100,lost:0}, "g"],
+        [{probes:100,lost:1}, "y"],
+        [{probes:100,lost:20}, "r"],
+        [{probes:100,lost:100}, "r"],
+        [null, "r"]
+    ]) {
+        const network = {internet_loss:{last_minute:counts, window:counts}};
+        const overview = pixels(app.renderOverview(network));
+        const icon = region(overview,27,30);
+        const value = region(overview,31,50);
+        assert.ok(icon.includes(color));
+        assert.match(value, /w/);
+        assert.match(value, /^[.w]+$/);
+        const loss = pixels(app.renderLoss(network));
+        for (const label of [region(loss,1,11),region(loss,37,51)]) {
+            assert.match(label, /w/);
+            assert.match(label, /^[.w]+$/);
+        }
+        assert.ok(region(loss,12,35).includes(color));
+        assert.ok(region(loss,52,71).includes(color));
+    }
+});
+
 test("renders both RTTs with icons, handles failures, recovers and stops polling", async () => {
     const app = launch("http://192.168.1.10:8080/");
     await app.ready;
+    await app.input({ key: "start", action: "short" });
     assert.equal(app.format(0.65), "0.7ms");
     assert.equal(app.format(21.3), "21.3ms");
     assert.equal(app.format(null), "∞");
@@ -346,18 +531,22 @@ test("start, encoder and OK switch screens immediately using cached data", async
     };
     app.setSample(data);
     await app.poll();
-    const latency = pixels(app.frames.at(-1));
+    const overview = pixels(app.frames.at(-1));
+    assert.deepEqual(overview, pixels(app.renderOverview(data, {state:"unconfigured"}, {state:"unconfigured"})));
     await app.input({ key: "start", action: "press" });
-    assert.deepEqual(pixels(app.frames.at(-1)), latency);
+    assert.deepEqual(pixels(app.frames.at(-1)), overview);
+    await app.input({ key: "start", action: "short" });
+    const latencyScreen = pixels(app.frames.at(-1));
+    assert.deepEqual(latencyScreen, pixels(app.render(data)));
     await app.input({ key: "start", action: "short" });
     const loss = pixels(app.frames.at(-1));
     assert.deepEqual(loss, pixels(app.renderLoss(data)));
-    assert.notDeepEqual(loss, latency);
+    assert.notDeepEqual(loss, latencyScreen);
 
     await app.input({ key: "encoder", action: "clockwise", delta: 1 });
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter({state:"unconfigured"})));
     await app.input({ key: "encoder", action: "clockwise", delta: 1 });
-    assert.deepEqual(pixels(app.frames.at(-1)), latency);
+    assert.deepEqual(pixels(app.frames.at(-1)), overview);
     await app.input({ key: "encoder", action: "counterclockwise", delta: -1 });
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter({state:"unconfigured"})));
     await app.input({ key: "encoder", action: "counterclockwise", delta: -1 });
@@ -365,7 +554,9 @@ test("start, encoder and OK switch screens immediately using cached data", async
     await app.input({ key: "ok", action: "short" });
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter({state:"unconfigured"})));
     await app.input({ key: "ok", action: "short" });
-    assert.deepEqual(pixels(app.frames.at(-1)), latency);
+    assert.deepEqual(pixels(app.frames.at(-1)), overview);
+    await app.input({ key: "ok", action: "short" });
+    assert.deepEqual(pixels(app.frames.at(-1)), latencyScreen);
     await app.input({ key: "ok", action: "short" });
     app.setSample(new Error("network unavailable"));
     await app.poll();
@@ -419,6 +610,7 @@ test("printer gets its own cached endpoint, failures do not affect the network s
     const status = { state: "drying", drying: [{ filament: "PETG", remaining_minutes: 66 }] };
     app.setPrinter(status);
     await app.ready;
+    await app.input({ key: "start", action: "short" });
     const network = pixels(app.frames.at(-1));
     await app.input({ key: "start", action: "short" });
     await app.input({ key: "start", action: "short" });
@@ -431,6 +623,7 @@ test("printer gets its own cached endpoint, failures do not affect the network s
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(null)));
     app.setSample({router_ms:0.65, internet_ms:21.3});
     await app.poll();
+    await app.input({ key: "start", action: "short" });
     await app.input({ key: "start", action: "short" });
     assert.deepEqual(pixels(app.frames.at(-1)), network);
     app.stop();
@@ -491,12 +684,17 @@ test("auto-switches once per observed printer state transition, without stealing
     const app = launch("http://192.168.1.10:8080/");
     app.setPrinter({state:"idle"});
     await app.ready;
+    await app.input({key:"start",action:"short"});
     const network = pixels(app.frames.at(-1)); // first live status is only the baseline
+    const returnToNetwork = async () => {
+        await app.input({key:"start",action:"short"}); // overview
+        await app.input({key:"start",action:"short"}); // latency
+    };
     const print = {state:"printing",progress:42,remaining_minutes:80,model:"CLIP"};
     app.setPrinter(print);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(print)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     assert.deepEqual(pixels(app.frames.at(-1)), network);
     const newer = {...print,progress:43};
     app.setPrinter(newer);
@@ -511,17 +709,17 @@ test("auto-switches once per observed printer state transition, without stealing
     app.setPrinter(done);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(done)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     const idle = {state:"idle"};
     app.setPrinter(idle);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(idle)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     const drying = {state:"drying",drying:[{ams_id:"1",remaining_minutes:378,filament:"PETG"}]};
     app.setPrinter(drying);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(drying)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     app.setPrinter({...drying,drying:[{...drying.drying[0],remaining_minutes:377}]});
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), network);
@@ -529,12 +727,12 @@ test("auto-switches once per observed printer state transition, without stealing
     app.setPrinter(otherDrying);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(otherDrying)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     const error = {...otherDrying,error_code:"05004001"};
     app.setPrinter(error);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(error)));
-    await app.input({key:"start",action:"short"});
+    await returnToNetwork();
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), network);
     app.stop();
@@ -572,7 +770,8 @@ test("electricity screen shows watts, kilowatts and all 72 chart pixels", async 
     assert.deepEqual(pixels(app.frames.at(-1)),rows);
     app.setEnergy({configured:false,state:"unconfigured"});
     await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)),network);
+    assert.deepEqual(pixels(app.frames.at(-1)),pixels(app.renderOverview(
+        {router_ms:0.65,internet_ms:21.3}, {state:"unconfigured"}, {state:"unconfigured"})));
     app.stop();
 });
 
@@ -590,6 +789,9 @@ test("electricity clock uses device local time and updates even when the backend
     await app.input({key:"encoder",action:"counterclockwise"});
     const before = pixels(app.frames.at(-1));
     assert.deepEqual(before, pixels(app.renderEnergy(energy, "18:44")));
+    const clockPixels = before.slice(0,7).map(row => row.slice(55)).join("");
+    assert.match(clockPixels, /w/);
+    assert.match(clockPixels, /^[.w]+$/);
     app.setTime({timestamp:"2026-12-26T18:45:00+01:00"});
     await app.poll();
     const after = pixels(app.frames.at(-1));

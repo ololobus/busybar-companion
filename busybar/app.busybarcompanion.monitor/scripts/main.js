@@ -1,8 +1,9 @@
 const APP = "app.busybarcompanion.monitor";
 const DEVICE = "http://localhost/api";
 const REFRESH_MS = 5000;
-const PRINTER_SCREEN = 2;
-const ENERGY_SCREEN = 3;
+const OVERVIEW_SCREEN = 0;
+const PRINTER_SCREEN = 3;
+const ENERGY_SCREEN = 4;
 const ENERGY_BUCKET_SECONDS = 1200;
 const WIDTH = 72;
 const HEIGHT = 16;
@@ -55,6 +56,7 @@ FONT.k = ["#..", "#..", "#.#", "##.", "#.#", "#.#", "#.#"];
 FONT.h = ["#..", "#..", "#..", "##.", "#.#", "#.#", "#.#"];
 FONT["°"] = [".#.", "#.#", ".#.", "...", "...", "...", "..."];
 FONT["!"] = ["#", "#", "#", "#", ".", ".", "#"];
+FONT["<"] = ["...", "..#", ".#.", "#..", ".#.", "..#", "..."];
 
 const ROUTER = [
     ".#...#.",
@@ -80,7 +82,8 @@ const PALETTE = [
     "b c #54CAFF",
     "g c #3DDC84",
     "y c #FFD43B",
-    "r c #FF5151"
+    "r c #FF5151",
+    "o c #FF9F43"
 ];
 
 let timer;
@@ -104,6 +107,7 @@ let energyRefreshing = false;
 let clock = "--:--";
 let clockRefreshing = false;
 const SCREENS = [
+    () => overviewFrame(latestData, printerData, energyData, clock, loading, printerLoading, energyEnabled),
     () => latencyFrame(latestData, loading),
     () => lossFrame(latestData, loading),
     () => printerFrame(printerData, printerLoading, printerScroll),
@@ -174,12 +178,12 @@ function barColor(ms) {
     return "r";
 }
 
-function chart(pixels, history) {
-    // 72 chronological 10-second bins, one pixel per display column.
+function chart(pixels, history, width = WIDTH) {
+    // Use only the chronological 10-second bins visible on this chart,
+    // one pixel per display column (72 on the full screen, 24 on overview).
     // Ignore incompatible bucket durations from older servers.
     const points = history && history.bucket_seconds === HISTORY_BUCKET_SECONDS && Array.isArray(history.points)
-        ? history.points.slice(-WIDTH) : [];
-    const offset = WIDTH - points.length;
+        ? history.points.slice(-width) : [];
     let high = MIN_CHART_MAX_MS;
     for (let i = 0; i < points.length; i++) {
         const point = points[i];
@@ -193,6 +197,9 @@ function chart(pixels, history) {
     const top = 8;
     const bottom = 15;
     const height = bottom - top + 1;
+    // Normalize independently so spikes outside this chart's time window
+    // cannot flatten its visible readings.
+    const offset = width - points.length;
     for (let i = 0; i < points.length; i++) {
         const point = points[i];
         if (!point || (!point.timeout && !isLatency(point.ms))) continue;
@@ -242,7 +249,7 @@ function lossColor(percent) {
 }
 
 function lossReading(pixels, x, label, counts, loading) {
-    text(pixels, x, 0, label, "b");
+    text(pixels, x, 0, label, "w");
     const percent = lossPercent(counts);
     text(pixels, x + (label === "1m" ? 11 : 15), 0, formatLoss(counts),
         percent === null ? (loading ? "w" : "r") : lossColor(percent));
@@ -440,6 +447,87 @@ function printerFrame(data, loading, offset) {
 
 const BOLT = ["...#.", "..##.", ".##..", "#####", "..##.", ".##..", ".#..."];
 
+// Overview: 24 pixels (four minutes of RTT), 3-pixel gap, 23 pixels
+// (loss and power), 3-pixel gap, 19 pixels (clock and printer status).
+const OVERVIEW_CHART_WIDTH = 24;
+const OVERVIEW_MIDDLE_X = OVERVIEW_CHART_WIDTH + 3;
+const OVERVIEW_MIDDLE_END = WIDTH - 19 - 3;
+const OVERVIEW_CLOUD = ["..##.", ".#..#", "##..#", "#...#", ".###."];
+const OVERVIEW_LOSS = ["###", "#.#", "###", "...", "#.#", ".#.", "#.#"];
+const OVERVIEW_BOLT = ["..#", ".##", ".#.", "###", ".#.", "##.", "#.."];
+
+function overviewLatency(ms, loading) {
+    if (loading) return "--ms";
+    const full = formatLatency(ms);
+    if (textWidth(full) <= OVERVIEW_CHART_WIDTH - OVERVIEW_CLOUD[0].length - 1) return full;
+    if (ms === 0) return "0ms";
+    if (ms < 1) return "<1ms";
+    if (ms < 99.5) return Math.round(ms) + "ms";
+    // Fit seconds without overflowing the compact reading area.
+    return String(Math.round(ms / 10) / 100) + "s";
+}
+
+function overviewPower(w) {
+    const full = formatPower(w);
+    if (textWidth(full) <= 19) return full;
+    const tenths = (w / 1000).toFixed(1) + "kW";
+    if (textWidth(tenths) <= 19) return tenths;
+    const whole = (w / 1000).toFixed(0) + "kW";
+    // At the negative end of the range, rounding -99.5kW or lower to
+    // -100kW would need an extra digit. Truncate only in that edge case.
+    return textWidth(whole) <= 19 ? whole : Math.trunc(w / 1000) + "kW";
+}
+
+function overviewPrinter(data, loading) {
+    if (loading) return ["--", "b"];
+    if (!data) return ["ERROR", "r"];
+    if (data.error_code || data.state === "failed") return ["ERROR", "r"];
+    if (data.hms_count > 0) return ["WARN", "y"];
+    switch (data.state) {
+        case "idle": return ["IDLE", "g"];
+        case "preparing": return ["PREP", "b"];
+        case "printing": return ["PRINT", "b"];
+        case "paused": return ["PAUSE", "y"];
+        case "finished": return ["DONE", "g"];
+        case "drying": return ["DRY", "y"];
+        case "offline": return ["OFF", "r"];
+        case "waiting": return ["WAIT", "y"];
+        case "stale": return ["STALE", "y"];
+        case "unconfigured": return ["--", "b"];
+        default: return ["?", "y"];
+    }
+}
+
+function overviewFrame(network, printer, energy, time, loading, printerLoading, energyEnabled) {
+    network = network || {};
+    const pixels = canvas();
+    const cell = (x, right, y, icon, iconColor, value, valueColor) => {
+        stamp(pixels, x, y + Math.floor((7 - icon.length) / 2), icon, iconColor);
+        rightText(pixels, right, y, value, valueColor);
+    };
+    const internet = overviewLatency(network.internet_ms, loading);
+    const internetColor = loading ? "b" : internet === "∞" ? "r" :
+        network.internet_ms <= GREEN_MAX_MS ? "g" :
+        network.internet_ms <= YELLOW_MAX_MS ? "o" : "r";
+    cell(0, OVERVIEW_CHART_WIDTH, 0, OVERVIEW_CLOUD, internetColor, internet, internet === "∞" ? "r" : "w");
+    chart(pixels, network.internet_history, OVERVIEW_CHART_WIDTH);
+
+    const counts = network.internet_loss && network.internet_loss.window;
+    const percent = lossPercent(counts);
+    const loss = formatLoss(counts);
+    const lossTone = percent === null ? (loading ? "b" : "r") : lossColor(percent);
+    cell(OVERVIEW_MIDDLE_X, OVERVIEW_MIDDLE_END, 0, OVERVIEW_LOSS, lossTone, loss, "w");
+
+    const power = overviewPower(energy && energy.state === "online" ? energy.power_w : null);
+    const powerTone = power !== "--W" ? "y" :
+        !energyEnabled && (!energy || energy.state === "unconfigured") ? "b" : "r";
+    cell(OVERVIEW_MIDDLE_X, OVERVIEW_MIDDLE_END, 8, OVERVIEW_BOLT, powerTone, power, power === "--W" ? powerTone : "w");
+    rightText(pixels, WIDTH, 0, time || "--:--", "w");
+    const status = overviewPrinter(printer, printerLoading);
+    rightText(pixels, WIDTH, 8, status[0], status[1]);
+    return bitmap(pixels);
+}
+
 function formatPower(w) {
     if (typeof w !== "number" || !isFinite(w)) return "--W";
     if (Math.abs(w) < 999.5) return Math.round(w) + "W";
@@ -463,7 +551,7 @@ function energyFrame(data, time) {
     stamp(pixels, 0, 0, BOLT, online ? "y" : "r");
     const power = formatPower(online ? data.power_w : null);
     text(pixels, 7, 0, power, power === "--W" ? "r" : "w");
-    rightText(pixels, WIDTH, 0, time || "--:--", "b");
+    rightText(pixels, WIDTH, 0, time || "--:--", "w");
 
     // One 20-minute average grid-import power per column. Blue has no
     // alarm implication; the common zero-based scale adapts to demand.
@@ -581,7 +669,7 @@ async function refreshPrinter(baseURL) {
     }
     printerLoading = false;
     try {
-        if (screen === PRINTER_SCREEN && !stopped) await redraw();
+        if ((screen === OVERVIEW_SCREEN || screen === PRINTER_SCREEN) && !stopped) await redraw();
     } catch (error) {
         console.error("Display: " + error);
     } finally {
@@ -602,11 +690,11 @@ async function refreshEnergy(baseURL) {
         }
     } catch (error) {
         energyData = null;
-        // An older backend has no electricity endpoint. Keep its three
+        // An older backend has no electricity endpoint. Keep its four
         // screens; after discovery, a temporary error keeps the energy screen.
     }
     try {
-        if (screen === ENERGY_SCREEN && !stopped) await redraw();
+        if ((screen === OVERVIEW_SCREEN || screen === ENERGY_SCREEN) && !stopped) await redraw();
     } catch (error) {
         console.error("Display: " + error);
     } finally {
@@ -623,7 +711,7 @@ async function refreshClock() {
         clock = "--:--";
     }
     try {
-        if (screen === ENERGY_SCREEN && !stopped) await redraw();
+        if ((screen === OVERVIEW_SCREEN || screen === ENERGY_SCREEN) && !stopped) await redraw();
     } catch (error) {
         console.error("Display: " + error);
     } finally {
