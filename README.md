@@ -35,6 +35,13 @@ the integration is not configured.
 
 ## Quick start
 
+Prebuilt Linux binaries and the BUSY Bar app package are available on the
+[GitHub Releases](https://github.com/ololobus/busybar-companion/releases) page.
+Download the binary for your architecture (`amd64`, `arm64` or `armv7`),
+make it executable with `chmod +x` and run it. The release also includes
+`app.busybarcompanion.monitor.tgz` for direct installation on BUSY Bar
+and `SHA256SUMS` to verify the downloads.
+
 ### 1. Build and run the server
 
 Requirements: Linux at runtime, Go 1.22+ to build, and a BUSY Bar with JS app support.
@@ -90,6 +97,7 @@ persistent history, and [HTTP API](docs/api.md) for endpoint details.
 mise install             # Optional: install the pinned Go and Node.js versions
 mise exec -- make test vet
 mise exec -- make build app
+mise exec -- make release    # All Linux binaries, app package and SHA-256 checksums
 ```
 
 Or run the make targets directly with Go, Node.js 24+, make and tar installed.
@@ -106,6 +114,27 @@ docs/                   Configuration and API reference
 
 See the [BUSY Bar developer documentation](https://developer.busy.app/javascript-applications.html)
 for the JS app format and [device installation guide](https://docs.busy.app/bar/apps-and-integrations/manage-apps).
+
+### Releases
+
+GitHub Actions runs tests, race detection, vet and builds for all supported
+Linux architectures on every push and pull request. Go tests also run on the
+minimum supported version from `go.mod`. To build the complete release locally,
+run `make release`; the files are written to `dist/release/`.
+
+To publish a release, update the version in
+`busybar/app.busybarcompanion.monitor/appmeta/manifest.json`, commit the change,
+then create and push a matching version tag (for example, `v0.12.3`):
+
+```sh
+git tag -a v0.12.3 -m "v0.12.3"
+git push origin v0.12.3
+```
+
+After all checks pass, the workflow creates a GitHub Release with the three
+static Linux binaries, BUSY Bar app package and checksums, using GitHub-generated
+release notes supplemented by the commit list since the previous version tag.
+No personal access token is required.
 
 ## License
 
