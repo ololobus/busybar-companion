@@ -1,0 +1,33 @@
+# Build outputs
+/dist/
+/busybar-companion
+*.tgz
+*.tar.gz
+*.test
+coverage.*
+/node_modules/
+
+# Local configuration and telemetry
+.busybar-companion/
+busy.conf
+history.json
+electricity.json
+.history-*
+.electricity-*
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+*.bak
+*.tmp
+
+# Local development
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+*~
