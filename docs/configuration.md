@@ -24,6 +24,10 @@ Use one server instance per home directory. The timeout must be shorter than
 three measurement intervals. Existing CLI options can override the file;
 `BAMBU_ACCESS_CODE` is supported when the configured access code is empty.
 
+To run the companion automatically at system startup, see the
+[systemd service setup](systemd.md), including the optional environment file
+for the printer access code.
+
 ## Bambu Lab (optional)
 
 Supports P2S and up to two AMS 2 Pro units. Local MQTT telemetry is

@@ -1,0 +1,21 @@
+[Unit]
+Description=BUSY Bar Companion
+Documentation=https://github.com/ololobus/busybar-companion
+# A default gateway may not exist yet when the user manager starts at boot.
+# Keep retrying at the interval below rather than exhausting the start limit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+ExecStart=%h/.bin/busybar-companion
+# Optional: the LAN access code can also be stored in busy.conf.
+EnvironmentFile=-%h/.busybar-companion/.env
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

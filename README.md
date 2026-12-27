@@ -64,6 +64,8 @@ Copy the resulting binary to the Linux host and run it without root. It listens
 on port 8080 and automatically discovers the default IPv4 gateway. The first
 launch creates `~/.busybar-companion/busy.conf`.
 
+For automatic startup on Linux, see [running as a systemd user service](docs/systemd.md).
+
 ### 2. Install the BUSY Bar app
 
 ```sh
@@ -109,7 +111,7 @@ No npm install is required.
 cmd/busybar-companion/  Linux HTTP server
 internal/               Configuration, latency, printer and electricity modules
 busybar/                Device app, icons and JS tests
-examples/               Device screenshots
+examples/               Device screenshots and systemd service example
 docs/                   Configuration and API reference
 ```
 
