@@ -73,7 +73,11 @@ using the same color thresholds but an independent vertical scale based only
 on the visible buckets (minimum upper bound 50ms). The cloud icon is green at up to
 50ms, orange above 50ms and up to 100ms, and red above 100ms or on failure.
 RTT and power are rounded further when needed to fit the smaller cells.
-Printer status uses short labels (e.g. `IDLE`, `PRINT`, `DRY`, `ERROR`).
+Printer status uses short labels (e.g. `IDLE`, `PAUSE`, `ERROR`). During printing
+or drying, the remaining time is shown as `HH:MM` (blue or yellow,
+respectively), capped at `99:59`. With multiple drying AMS units, the longest
+remaining duration is shown. Errors and warnings take precedence; printer
+status changes never switch the selected screen.
 The overview uses the same three API endpoints as the detailed screens.
 
 | Graph | Scale | Color |

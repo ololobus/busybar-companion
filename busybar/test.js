@@ -67,7 +67,6 @@ function launch(serverURL) {
         ready, frames,
         format: ms => context.formatLatency(ms),
         serverURL: settings => context.serverURL(settings),
-        printerEventKey: data => context.printerEventKey(data),
         formatLoss: counts => context.formatLoss(counts),
         renderLoss: data => context.lossFrame(data),
         render: data => context.latencyFrame(data),
@@ -82,6 +81,7 @@ function launch(serverURL) {
             context.overviewFrame(network, printer, energy, time, loading, loading, energyEnabled),
         formatOverviewLatency: value => context.overviewLatency(value, false),
         formatOverviewPower: value => context.overviewPower(value),
+        overviewPrinter: (data, loading = false) => Array.from(context.overviewPrinter(data, loading)),
         textWidth: value => context.textWidth(value),
         formatClock: value => context.formatClock(value),
         setTime: value => { deviceTime = value; },
@@ -210,6 +210,42 @@ test("overview has green, orange and red cloud thresholds and all cells fit at e
     assert.equal(app.formatOverviewLatency(125.7), "0.13s");
     assert.equal(app.formatOverviewPower(1234), "1.2kW");
     assert.equal(app.formatOverviewPower(-999), "-999W");
+});
+
+test("overview displays aligned HH:MM printing and drying durations, with status colors", async () => {
+    const app = launch("");
+    await app.ready;
+    for (const [minutes, expected] of [
+        [0, "00:00"], [9, "00:09"], [59, "00:59"], [60, "01:00"],
+        [378, "06:18"], [5999, "99:59"], [6000, "99:59"],
+        [null, "--:--"], [-1, "--:--"], [1.5, "--:--"], ["60", "--:--"]
+    ]) {
+        assert.deepEqual(app.overviewPrinter({state:"printing",remaining_minutes:minutes}), [expected,"b"]);
+        assert.deepEqual(app.overviewPrinter({state:"drying",drying:[{remaining_minutes:minutes}]}), [expected,"y"]);
+        // The countdown has exactly the same glyph positions as the clock.
+        for (const [printer, color] of [
+            [{state:"printing",remaining_minutes:minutes}, "b"],
+            [{state:"drying",drying:[{remaining_minutes:minutes}]}, "y"]
+        ]) {
+            const rows = pixels(app.renderOverview({}, printer, null, expected));
+            const clock = overviewCell(rows, 2, 0);
+            const duration = overviewCell(rows, 2, 1);
+            assert.equal(duration, clock.replace(/w/g, color));
+        }
+    }
+    for (const units of [
+        [{remaining_minutes:90},{remaining_minutes:378}],
+        [{remaining_minutes:378},{remaining_minutes:90}],
+        [null,{remaining_minutes:378},{remaining_minutes:-1}]
+    ]) {
+        assert.deepEqual(app.overviewPrinter({state:"drying",drying:units}), ["06:18","y"]);
+    }
+    assert.deepEqual(app.overviewPrinter({state:"drying"}), ["--:--","y"]);
+    assert.deepEqual(app.overviewPrinter({state:"idle"}), ["IDLE","g"]);
+    assert.deepEqual(app.overviewPrinter({state:"printing",remaining_minutes:90,error_code:"05004001"}), ["ERROR","r"]);
+    assert.deepEqual(app.overviewPrinter({state:"failed"}), ["ERROR","r"]);
+    assert.deepEqual(app.overviewPrinter({state:"printing",remaining_minutes:90,hms_count:1}), ["WARN","y"]);
+    assert.deepEqual(app.overviewPrinter({state:"paused"}), ["PAUSE","y"]);
 });
 
 test("mini latency graph shows the most recent 24 unchanged ten-second buckets", async () => {
@@ -680,61 +716,46 @@ test("drying displays readings from the identified AMS, not the first AMS", asyn
     assert.deepEqual(missing, pixels(app.renderPrinter({...drying, ams:[]})));
 });
 
-test("auto-switches once per observed printer state transition, without stealing the screen on unchanged data or reconnect", async () => {
+test("printer state changes update overview without switching the manually selected screen", async () => {
     const app = launch("http://192.168.1.10:8080/");
     app.setPrinter({state:"idle"});
     await app.ready;
-    await app.input({key:"start",action:"short"});
-    const network = pixels(app.frames.at(-1)); // first live status is only the baseline
-    const returnToNetwork = async () => {
-        await app.input({key:"start",action:"short"}); // overview
-        await app.input({key:"start",action:"short"}); // latency
-    };
+    const networkData = {router_ms:0.65,internet_ms:21.3};
+    const energy = {state:"unconfigured"};
     const print = {state:"printing",progress:42,remaining_minutes:80,model:"CLIP"};
-    app.setPrinter(print);
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(print)));
-    await returnToNetwork();
-    assert.deepEqual(pixels(app.frames.at(-1)), network);
-    const newer = {...print,progress:43};
-    app.setPrinter(newer);
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), network);
-    for (const unavailable of [new Error("unavailable"),{state:"offline"},{state:"waiting"},{state:"stale"},newer]) {
-        app.setPrinter(unavailable);
+    const drying = {state:"drying",drying:[{ams_id:"1",remaining_minutes:378,filament:"PETG"}]};
+    const states = [
+        print, {...print,remaining_minutes:79}, {state:"paused"},
+        {state:"finished"}, {state:"idle"}, drying,
+        {...drying,drying:[{...drying.drying[0],remaining_minutes:377}]},
+        {...drying,error_code:"05004001"}, {...drying,hms_count:1},
+        {state:"offline"}, {state:"waiting"}, {state:"stale"},
+        new Error("unavailable"), {state:"idle"}
+    ];
+    for (const printer of states) {
+        app.setPrinter(printer);
+        await app.poll();
+        assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderOverview(
+            networkData, printer instanceof Error ? null : printer, energy)));
+    }
+    await app.input({key:"start",action:"short"}); // latency
+    const network = pixels(app.frames.at(-1));
+    assert.deepEqual(network, pixels(app.render(networkData)));
+    const count = app.frames.length;
+    for (const printer of states) {
+        app.setPrinter(printer);
         await app.poll();
         assert.deepEqual(pixels(app.frames.at(-1)), network);
     }
-    const done = {state:"finished",model:"CLIP"};
-    app.setPrinter(done);
+    assert.equal(app.frames.length, count);
+    await app.input({key:"start",action:"short"}); // loss
+    await app.input({key:"start",action:"short"}); // printer
+    app.setPrinter(print);
     await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(done)));
-    await returnToNetwork();
-    const idle = {state:"idle"};
-    app.setPrinter(idle);
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(idle)));
-    await returnToNetwork();
-    const drying = {state:"drying",drying:[{ams_id:"1",remaining_minutes:378,filament:"PETG"}]};
+    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(print)));
     app.setPrinter(drying);
     await app.poll();
     assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(drying)));
-    await returnToNetwork();
-    app.setPrinter({...drying,drying:[{...drying.drying[0],remaining_minutes:377}]});
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), network);
-    const otherDrying = {...drying,drying:[{...drying.drying[0],ams_id:"0"}]};
-    app.setPrinter(otherDrying);
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(otherDrying)));
-    await returnToNetwork();
-    const error = {...otherDrying,error_code:"05004001"};
-    app.setPrinter(error);
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), pixels(app.renderPrinter(error)));
-    await returnToNetwork();
-    await app.poll();
-    assert.deepEqual(pixels(app.frames.at(-1)), network);
     app.stop();
 });
 
@@ -823,13 +844,4 @@ test("server settings reject credentials and non-base URLs", async () => {
         "http://[fd00::1]:8080"]) {
         assert.equal(app.serverURL({values:{server_url:" " + value + "/ "}}), value);
     }
-});
-
-test("printer treats changed HMS codes as events, not reordered codes", async () => {
-    const app = launch("");
-    await app.ready;
-    const a = {state:"idle", hms_count:2, hms_codes:["A", "B"]};
-    assert.equal(app.printerEventKey(a), app.printerEventKey({...a, hms_codes:["B","A"]}));
-    assert.notEqual(app.printerEventKey(a), app.printerEventKey({...a, hms_codes:["A","C"]}));
-    assert.notEqual(app.printerEventKey(a), app.printerEventKey({...a, hms_count:3}));
 });

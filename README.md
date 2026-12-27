@@ -18,7 +18,8 @@ power, local time and printer status on a single screen. The cloud icon changes
 from green to orange to red as internet latency increases. The mini chart shows
 the latest 24 ten-second buckets from the detailed latency chart, with a scale
 calculated only from those four minutes. Readings are compact; the detailed
-screens retain their original precision.
+screens retain their original precision. While printing or drying, the remaining
+time is shown below the clock in blue or yellow, respectively.
 
 | Network latency | Packet loss |
 | :---: | :---: |
@@ -29,7 +30,7 @@ screens retain their original precision.
 | Print progress, AMS status and drying | Current power, clock and 24-hour history |
 
 Switch screens with Start/Stop, OK or the encoder; Back exits. Printer state
-changes automatically bring up the printer screen. The detailed electricity
+changes do not switch screens automatically. The detailed electricity
 screen appears when configured; its overview cell stays visible even when
 the integration is not configured.
 
@@ -124,11 +125,11 @@ run `make release`; the files are written to `dist/release/`.
 
 To publish a release, update the version in
 `busybar/app.busybarcompanion.monitor/appmeta/manifest.json`, commit the change,
-then create and push a matching version tag (for example, `v0.12.3`):
+then create and push a matching version tag (for example, `v0.12.4`):
 
 ```sh
-git tag -a v0.12.3 -m "v0.12.3"
-git push origin v0.12.3
+git tag -a v0.12.4 -m "v0.12.4"
+git push origin v0.12.4
 ```
 
 After all checks pass, the workflow creates a GitHub Release with the three

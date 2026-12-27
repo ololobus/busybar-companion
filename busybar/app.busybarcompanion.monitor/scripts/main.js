@@ -100,7 +100,6 @@ let printerData = null;
 let printerLoading = true;
 let printerRefreshing = false;
 let printerScroll = 0;
-let lastPrinterEvent = null;
 let energyEnabled = false;
 let energyData = null;
 let energyRefreshing = false;
@@ -352,25 +351,6 @@ function idleAmsFrame(pixels, units) {
     return bitmap(pixels);
 }
 
-// A first live report establishes the baseline. Connection failures and
-// stale reports are not printer events, so recovering the same state does
-// not steal the display from the manually selected screen.
-function printerEventKey(data) {
-    if (!data || !["idle", "preparing", "printing", "paused", "finished", "failed", "drying"].includes(data.state))
-        return null;
-    if (data.error_code) return "error:" + data.error_code;
-    let key = data.state;
-    if (data.state === "drying" && Array.isArray(data.drying) && data.drying.length) {
-        const unit = data.drying[0];
-        if (unit && unit.ams_id != null) key += ":" + String(unit.ams_id);
-    }
-    if (Number.isInteger(data.hms_count) && data.hms_count > 0) {
-        const codes = Array.isArray(data.hms_codes) ? data.hms_codes.slice().sort() : [];
-        key += ":hms:" + data.hms_count + ":" + codes.join(",");
-    }
-    return key;
-}
-
 function printerFrame(data, loading, offset) {
     const pixels = canvas();
     data = data || {};
@@ -478,6 +458,26 @@ function overviewPower(w) {
     return textWidth(whole) <= 19 ? whole : Math.trunc(w / 1000) + "kW";
 }
 
+function overviewRemainingTime(minutes) {
+    if (!Number.isInteger(minutes) || minutes < 0) return "--:--";
+    // Keep the same five glyphs as the clock, even for long jobs.
+    minutes = Math.min(minutes, 99 * 60 + 59);
+    return String(Math.floor(minutes / 60)).padStart(2, "0") + ":" +
+        String(minutes % 60).padStart(2, "0");
+}
+
+function overviewDryingTime(units) {
+    // If multiple AMS units are drying, show when the last one finishes.
+    let remaining = -1;
+    if (Array.isArray(units)) {
+        for (const unit of units) {
+            const minutes = unit && unit.remaining_minutes;
+            if (Number.isInteger(minutes) && minutes >= 0) remaining = Math.max(remaining, minutes);
+        }
+    }
+    return overviewRemainingTime(remaining);
+}
+
 function overviewPrinter(data, loading) {
     if (loading) return ["--", "b"];
     if (!data) return ["ERROR", "r"];
@@ -486,10 +486,10 @@ function overviewPrinter(data, loading) {
     switch (data.state) {
         case "idle": return ["IDLE", "g"];
         case "preparing": return ["PREP", "b"];
-        case "printing": return ["PRINT", "b"];
+        case "printing": return [overviewRemainingTime(data.remaining_minutes), "b"];
         case "paused": return ["PAUSE", "y"];
         case "finished": return ["DONE", "g"];
-        case "drying": return ["DRY", "y"];
+        case "drying": return [overviewDryingTime(data.drying), "y"];
         case "offline": return ["OFF", "r"];
         case "waiting": return ["WAIT", "y"];
         case "stale": return ["STALE", "y"];
@@ -652,14 +652,6 @@ async function refreshPrinter(baseURL) {
             if (screen === PRINTER_SCREEN) printerScroll += 3;
         } else {
             printerScroll = 0;
-        }
-        const event = printerEventKey(data);
-        if (event !== null) {
-            if (lastPrinterEvent !== null && event !== lastPrinterEvent && !stopped) {
-                screen = PRINTER_SCREEN;
-                printerScroll = 0;
-            }
-            lastPrinterEvent = event;
         }
         printerData = data;
     } catch (error) {
